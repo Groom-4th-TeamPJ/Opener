@@ -69,3 +69,38 @@ def verdict(n_subset, mrr_stripped, mrr_with_asy, p):
         return {"supported": False, "no_verdict": True, "mrr_gap": None}
     gap = mrr_stripped - mrr_with_asy
     return {"supported": round(gap, 10) >= MIN_GAP and p < ALPHA, "no_verdict": False, "mrr_gap": gap}
+
+
+def gold_rank(ranked_ids, gold_ids, k=10):
+    """정답 청크가 처음 나온 순위(1부터), 상위 k 건에 없으면 None"""
+    for rank, cid in enumerate(ranked_ids[:k], start=1):
+        if cid in gold_ids:
+            return rank
+    return None
+
+
+def score_arm(questions, ranked, asy_qids):
+    """ranked: {질문 id: [청크 id ...]} -> 전체·그림 질문·일반 질문별 {n, recall_at_5, mrr_at_10}"""
+    out = {}
+    for name, qs in (("all", questions), ("asy_gold", [q for q in questions if q["id"] in asy_qids]),
+                     ("plain_gold", [q for q in questions if q["id"] not in asy_qids])):
+        runs = [(ranked[q["id"]], set(q["gold_ids"])) for q in qs]
+        out[name] = {"n": len(qs), "recall_at_5": mean_metric(runs, recall_at_k, 5), "mrr_at_10": mean_metric(runs, reciprocal_rank, 10)}
+    return out
+
+
+def compare(questions, ranked_stripped, ranked_with_asy, asy_qids):
+    """두 갈래를 같은 질문으로 점수 매기고 그림 질문의 역순위를 짝지어 부호 검정한다 (a = 걷어낸 색인, b = 그림 코드를 남긴 색인)"""
+    arms = {"stripped": score_arm(questions, ranked_stripped, asy_qids), "with_asy": score_arm(questions, ranked_with_asy, asy_qids)}
+    asy_qs = [q for q in questions if q["id"] in asy_qids]
+    pairs, changed = [], []
+    for q in asy_qs:
+        gold = set(q["gold_ids"])
+        a, b = gold_rank(ranked_stripped[q["id"]], gold), gold_rank(ranked_with_asy[q["id"]], gold)
+        pairs.append((reciprocal_rank(ranked_stripped[q["id"]], gold), reciprocal_rank(ranked_with_asy[q["id"]], gold)))
+        if a != b:
+            changed.append({"id": q["id"], "rank_stripped": a, "rank_with_asy": b})
+    test = sign_test(pairs)
+    v = verdict(len(asy_qs), arms["stripped"]["asy_gold"]["mrr_at_10"], arms["with_asy"]["asy_gold"]["mrr_at_10"], test["p"]) if asy_qs else \
+        {"supported": False, "no_verdict": True, "mrr_gap": None}
+    return {"arms": arms, "sign_test": test, "changed_asy_gold": changed, "verdict": v}
