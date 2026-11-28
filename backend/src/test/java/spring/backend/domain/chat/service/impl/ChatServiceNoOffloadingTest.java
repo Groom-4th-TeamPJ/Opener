@@ -87,6 +87,13 @@ class ChatServiceNoOffloadingTest {
         AtomicLong bServedAt = new AtomicLong();
         long startedAt;
 
+        // publishOn(Schedulers.boundedElastic()) 이 쓰는 공장을 공유 루프로 바꾼다 - 콜백이 응답 수신 스레드에서 그대로 돈다 (끝나면 finally 에서 되돌림)
+        Schedulers.setFactory(new Schedulers.Factory() {
+            @Override
+            public Scheduler newBoundedElastic(int threadCap, int queuedTaskCap, java.util.concurrent.ThreadFactory threadFactory, int ttlSeconds) {
+                return sharedLoop;
+            }
+        });
         try {
             when(llmService.chatStream(eq(SESSION_ID.toString()), eq("질문"), anyLong()))
                     .thenReturn(Flux.just("A").subscribeOn(sharedLoop));
@@ -111,6 +118,7 @@ class ChatServiceNoOffloadingTest {
             sseA.dispose();
             sseB.dispose();
         } finally {
+            Schedulers.resetFactory();
             sharedLoop.dispose();
         }
 
