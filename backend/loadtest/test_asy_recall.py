@@ -113,5 +113,38 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(asy_recall.verdict(60, 0.85, 0.80, 0.0499)["supported"])
 
 
+class ArmTest(unittest.TestCase):
+    QS = [{"id": "q1", "gold_ids": ["g1"]}, {"id": "q2", "gold_ids": ["g2"]}, {"id": "q3", "gold_ids": ["g3"]}]
+
+    def test_순위는_1부터이고_상위_k_에_없으면_None(self):
+        self.assertEqual(3, asy_recall.gold_rank(["a", "b", "g"], {"g"}, 10))
+        self.assertIsNone(asy_recall.gold_rank(["a"] * 10 + ["g"], {"g"}, 10))
+
+    def test_부분집합별로_n_과_두_지표를_센다(self):
+        ranked = {"q1": ["g1"], "q2": ["x", "x", "x", "x", "x", "g2"], "q3": ["x", "g3"]}
+        s = asy_recall.score_arm(self.QS, ranked, {"q1", "q2"})
+        self.assertEqual({"n": 3, "recall_at_5": 2 / 3, "mrr_at_10": (1 + 1 / 6 + 1 / 2) / 3}, s["all"])
+        self.assertEqual(2, s["asy_gold"]["n"])
+        self.assertEqual(0.5, s["asy_gold"]["recall_at_5"])
+        self.assertEqual(1, s["plain_gold"]["n"])
+        self.assertEqual(1.0, s["plain_gold"]["recall_at_5"])
+
+    def test_비교는_그림_질문만_짝지어_부호_검정하고_순위가_바뀐_질문을_적는다(self):
+        stripped = {"q1": ["g1"], "q2": ["g2"], "q3": ["g3"]}
+        with_asy = {"q1": ["x", "g1"], "q2": ["g2"], "q3": ["x", "x", "g3"]}
+        r = asy_recall.compare(self.QS, stripped, with_asy, {"q1", "q2"})
+        self.assertEqual({"n_untied": 1, "a_better": 1, "b_better": 0}, {k: r["sign_test"][k] for k in ("n_untied", "a_better", "b_better")})
+        self.assertEqual([{"id": "q1", "rank_stripped": 1, "rank_with_asy": 2}], [c for c in r["changed_asy_gold"]])
+        self.assertEqual(2, r["arms"]["stripped"]["asy_gold"]["n"])
+        self.assertTrue(r["verdict"]["no_verdict"])
+
+    def test_그림_질문이_아닌_질문의_순위_변화는_검정에_넣지_않는다(self):
+        stripped = {"q1": ["g1"], "q2": ["g2"], "q3": ["g3"]}
+        with_asy = {"q1": ["g1"], "q2": ["g2"], "q3": ["x", "g3"]}
+        r = asy_recall.compare(self.QS, stripped, with_asy, {"q1", "q2"})
+        self.assertEqual(0, r["sign_test"]["n_untied"])
+        self.assertEqual([], r["changed_asy_gold"])
+
+
 if __name__ == "__main__":
     unittest.main()
