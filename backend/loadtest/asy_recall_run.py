@@ -197,6 +197,7 @@ def run_compare(a):
     extra_ids = {q["id"] for q in extra_qs}
     sets = {"original_150": [q for q in questions if q["id"] in base_ids], "extra_14": extra_qs}
     out = {"rule": "R132-4", "questions": len(questions), "model": model, "fake_embeddings": fake, "search": "exact", "top_k_fetched": TOP, "similarity_threshold": 0.0,
+           "question_sets": {"retrieval_eval": len(sets["original_150"]), "asy_extra": len(sets["extra_14"])},
            "sets": {k: {"n": len(v), "asy_gold": sum(1 for q in v if q["id"] in asy_qids)} for k, v in sets.items()},
            **asy_recall.compare(questions, ranked_stripped, ranked_with, asy_qids),
            "by_set": {k: asy_recall.compare(v, ranked_stripped, ranked_with, asy_qids) for k, v in sets.items()},
