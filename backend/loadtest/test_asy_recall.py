@@ -146,5 +146,53 @@ class ArmTest(unittest.TestCase):
         self.assertEqual([], r["changed_asy_gold"])
 
 
+class SensitivityTest(unittest.TestCase):
+    RANKS = [{"id": "a", "rank_stripped": 1, "rank_with_asy": 1}, {"id": "b", "rank_stripped": 2, "rank_with_asy": 1},
+             {"id": "c", "rank_stripped": 6, "rank_with_asy": 3}, {"id": "d", "rank_stripped": None, "rank_with_asy": 1}]
+
+    def test_sensitivity_아무것도_빼지_않으면_전체_비교와_같다(self):
+        r = asy_recall.sensitivity(self.RANKS, set())
+        self.assertEqual(4, r["n"])
+        self.assertEqual((1 + 1 / 2 + 1 / 6 + 0) / 4, r["stripped"]["mrr_at_10"])
+        self.assertEqual(1 / 4 * 2, r["stripped"]["recall_at_5"])
+        self.assertEqual(1.0, r["with_asy"]["recall_at_5"])
+        self.assertEqual((1 + 1 + 1 / 3 + 1) / 4, r["with_asy"]["mrr_at_10"])
+        self.assertEqual({"n_untied": 3, "a_better": 0, "b_better": 3}, {k: r["sign_test"][k] for k in ("n_untied", "a_better", "b_better")})
+        self.assertAlmostEqual(0.25, r["sign_test"]["p"], places=10)
+
+    def test_sensitivity_순위가_바뀐_질문을_빼면_개수와_지표가_바뀐다(self):
+        r = asy_recall.sensitivity(self.RANKS, {"b", "d"})
+        self.assertEqual(2, r["n"])
+        self.assertEqual(1, r["sign_test"]["n_untied"])
+        self.assertEqual((1 + 1 / 6) / 2, r["stripped"]["mrr_at_10"])
+        self.assertEqual(0.5, r["stripped"]["recall_at_5"])
+
+    def test_sensitivity_남은_질문이_없으면_n_0_에_지표는_None_이고_오류가_아니다(self):
+        r = asy_recall.sensitivity(self.RANKS, {"a", "b", "c", "d"})
+        self.assertEqual(0, r["n"])
+        self.assertIsNone(r["stripped"]["recall_at_5"])
+        self.assertIsNone(r["with_asy"]["mrr_at_10"])
+        self.assertEqual(1.0, r["sign_test"]["p"])
+
+    def test_sensitivity_모르는_질문_id_를_빼라고_하면_멈춘다(self):
+        with self.assertRaises(KeyError):
+            asy_recall.sensitivity(self.RANKS, {"없음"})
+
+    def test_sensitivity_상위_10건_밖은_순위_None_이고_6위는_recall5_에서_틀린다(self):
+        r = asy_recall.sensitivity([{"id": "x", "rank_stripped": 6, "rank_with_asy": None}], set())
+        self.assertEqual(0.0, r["stripped"]["recall_at_5"])
+        self.assertEqual(0.0, r["with_asy"]["mrr_at_10"])
+        self.assertAlmostEqual(1 / 6, r["stripped"]["mrr_at_10"])
+
+
+class OverLimitTest(unittest.TestCase):
+    def test_sensitivity_토큰_수가_한도를_넘는_줄만_골라_낸다(self):
+        self.assertEqual({2, 5}, asy_recall.lines_over_limit({1: 800, 2: 801, 5: 4000}, 800))
+
+    def test_sensitivity_다중_청크_정답은_정답_id_가_둘_이상인_질문이다(self):
+        qs = [{"id": "q1", "gold_ids": ["a"]}, {"id": "q2", "gold_ids": ["b", "c"]}]
+        self.assertEqual(["q2"], asy_recall.multi_chunk_questions(qs))
+
+
 if __name__ == "__main__":
     unittest.main()
