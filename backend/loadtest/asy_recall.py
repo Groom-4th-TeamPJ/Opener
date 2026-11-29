@@ -104,3 +104,30 @@ def compare(questions, ranked_stripped, ranked_with_asy, asy_qids):
     v = verdict(len(asy_qs), arms["stripped"]["asy_gold"]["mrr_at_10"], arms["with_asy"]["asy_gold"]["mrr_at_10"], test["p"]) if asy_qs else \
         {"supported": False, "no_verdict": True, "mrr_gap": None}
     return {"arms": arms, "sign_test": test, "changed_asy_gold": changed, "verdict": v}
+
+
+def sensitivity(per_question, leave_out):
+    """per_question: [{id, rank_stripped, rank_with_asy}] (순위 None = 상위 10건 밖), leave_out: 뺄 질문 id -> 나머지 질문의 n·두 갈래 지표·부호 검정
+    모르는 id 를 빼라고 하면 KeyError (오타가 조용히 아무것도 안 빼는 것을 막는다)"""
+    known = {q["id"] for q in per_question}
+    if not set(leave_out) <= known:
+        raise KeyError(sorted(set(leave_out) - known))
+    rest = [q for q in per_question if q["id"] not in leave_out]
+
+    def arm(key):
+        ranks = [q[key] for q in rest]
+        return {"recall_at_5": sum(1 for r in ranks if r is not None and r <= 5) / len(ranks) if ranks else None,
+                "mrr_at_10": sum(1 / r for r in ranks if r is not None and r <= 10) / len(ranks) if ranks else None}
+
+    pairs = [(1 / q["rank_stripped"] if q["rank_stripped"] else 0.0, 1 / q["rank_with_asy"] if q["rank_with_asy"] else 0.0) for q in rest]
+    return {"n": len(rest), "stripped": arm("rank_stripped"), "with_asy": arm("rank_with_asy"), "sign_test": sign_test(pairs)}
+
+
+def lines_over_limit(token_counts, limit):
+    """{줄 번호: 토큰 수} -> 한도를 넘는 줄 번호 집합 (로더의 분할기는 한도를 넘는 본문만 둘 이상으로 나눈다)"""
+    return {line for line, n in token_counts.items() if n > limit}
+
+
+def multi_chunk_questions(questions):
+    """정답 청크 id 가 둘 이상인 질문 id 목록 - 색인이 정답 레코드를 여러 행으로 들고 있는 질문"""
+    return [q["id"] for q in questions if len(q["gold_ids"]) >= 2]
