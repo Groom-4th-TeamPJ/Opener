@@ -16,7 +16,9 @@ import spring.backend.domain.chat.service.spec.LlmService;
 import spring.backend.domain.chat.util.PromptLoader;
 import spring.backend.shared.response.exception.BusinessException;
 import spring.backend.domain.chat.util.ChatPromptAssembler;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import spring.backend.shared.response.codes.ErrorCode;
 
 /**
  * RAG가 비활성화되었을 때 사용하는 LLM 서비스 멀티턴 대화는 지원하지만 RAG는 사용하지 않음
@@ -66,10 +68,13 @@ public class PlainLlmService implements LlmService {
         log.info("[LLM-NoRAG] ================================================");
     }
 
+    // llm-chat 서킷 -> RAG 구현과 같은 서킷이라 어느 구현이 켜져 있든 같은 집계(이력 읽기 실패 포함)
     @Override
+    @CircuitBreaker(name = "llm-chat", fallbackMethod = "chatStreamFallback")
     public Flux<String> chatStream(String sessionId, String userMessage, long writtenLength) {
         // defer -> 히스토리 조회를 구독 시점으로 미룬다
-        // 조립 시점에 Redis 가 던지면 호출자의 doOnError 가 돌지 않아 세션이 PROCESSING 에 갇힌다
+        // 조립 시점에 Redis 가 던지면 (1) 리액터 서킷은 구독 시점만 세므로 집계되지 않고
+        // (2) 호출자의 doOnError 가 돌지 않아 세션이 PROCESSING 에 갇힌다
         return Flux.defer(() -> buildStream(sessionId, userMessage, writtenLength));
     }
 
@@ -98,6 +103,20 @@ public class PlainLlmService implements LlmService {
                         log.error("[LLM-NoRAG] 스트리밍 중 에러 발생 - sessionId: {}", sessionId, error))
                 .doOnComplete(() ->
                         log.debug("[LLM-NoRAG] 스트리밍 완료 - sessionId: {}", sessionId));
+    }
+
+    @SuppressWarnings("unused")
+    private Flux<String> chatStreamFallback(String sessionId, String userMessage, long writtenLength,
+                                            CallNotPermittedException ex) {
+        log.warn("[LLM-NoRAG] Circuit OPEN - 즉시 실패 반환 - sessionId: {}", sessionId);
+        return Flux.error(new BusinessException(ErrorCode.LLM_CIRCUIT_OPEN));
+    }
+
+    @SuppressWarnings("unused")
+    private Flux<String> chatStreamFallback(String sessionId, String userMessage, long writtenLength,
+                                            Throwable t) {
+        log.error("[LLM-NoRAG] LLM 호출 실패(CB 카운트됨) - sessionId: {}, cause: {}", sessionId, t.getMessage());
+        return Flux.error(ClaudeStreams.toDomainFailure(t));
     }
 
     // 요약도 무보호 외부 호출이었다 -> 실패가 컨슈머 재시도로 증폭돼 LLM 부하를 키운다

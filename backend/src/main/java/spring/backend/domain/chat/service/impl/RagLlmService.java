@@ -221,10 +221,7 @@ public class RagLlmService implements LlmService {
                                             Throwable t) {
         log.error("[LLM+RAG] LLM 호출 실패(CB 카운트됨) - sessionId: {}, cause: {}",
                 sessionId, t.getMessage());
-        if (t instanceof BusinessException be) {
-            return Flux.error(be);
-        }
-        return Flux.error(new BusinessException(ErrorCode.LLM_RESPONSE_FAIL));
+        return Flux.error(ClaudeStreams.toDomainFailure(t));
     }
 
     // 요약도 무보호 외부 호출이었다 -> 실패가 컨슈머 재시도로 증폭돼 LLM 부하를 키운다

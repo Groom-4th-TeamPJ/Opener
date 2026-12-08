@@ -17,6 +17,8 @@ import spring.backend.domain.chat.service.spec.ChatRedisService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
@@ -60,11 +62,15 @@ class RedisChatHistoryAdapterTest {
     }
 
     @Test
-    @DisplayName("getHistoryBefore() 는 서비스가 예외를 던져도 빈 목록으로 흡수한다")
-    void getHistoryBefore_serviceThrows_returnsEmpty() {
-        when(chatRedisService.getHistoryBefore(SESSION_ID, 5L)).thenThrow(new IllegalStateException("redis down"));
+    @DisplayName("getHistoryBefore() 는 서비스가 예외를 던지면(Replica · Master 둘 다 실패) 빈 목록으로 삼키지 않고 올려 보낸다")
+    void getHistoryBefore_serviceThrows_propagates() {
+        IllegalStateException redisDown = new IllegalStateException("redis down");
+        when(chatRedisService.getHistoryBefore(SESSION_ID, 5L)).thenThrow(redisDown);
 
-        assertTrue(adapter.getHistoryBefore(CONVERSATION_ID, 5L).isEmpty());
+        ChatHistoryUnavailableException ex = assertThrows(ChatHistoryUnavailableException.class,
+                () -> adapter.getHistoryBefore(CONVERSATION_ID, 5L));
+
+        assertSame(redisDown, ex.getCause());
     }
 
     private List<RedisMessageDto> messages() {

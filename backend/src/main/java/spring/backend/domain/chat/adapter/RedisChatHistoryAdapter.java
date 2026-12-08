@@ -49,13 +49,15 @@ public class RedisChatHistoryAdapter implements ChatHistoryProvider {
 
             return messages;
 
-        // 조회 실패를 빈 리스트로 흡수 -> 히스토리 누락이 LLM 응답 자체를 막지는 않게 함, 원인은 로그로 남긴다
+        // 서비스의 읽기는 Replica 실패 시 Master 로 한 번 더 읽는다 -> 여기까지 올라온 예외는 둘 다 실패한 경우다
+        // 빈 리스트로 삼키면 서킷이 못 보고 질문이 이력 없이 답해진다 -> 올려 보내 LLM 호출의 Flux.defer 안에서 llm-chat 이 세게 한다
         } catch (NumberFormatException e) {
+            // 호출부 버그라 인프라 장애가 아니다 -> 이력 없이 진행하고 로그만 남긴다
             log.error("[ChatHistory] 잘못된 conversationId 형식 - conversationId: {}", conversationId, e);
             return List.of();
         } catch (Exception e) {
-            log.error("[ChatHistory] 조회 실패 - conversationId: {}", conversationId, e);
-            return List.of();
+            log.error("[ChatHistory] 조회 실패(Replica · Master 모두) - conversationId: {}", conversationId, e);
+            throw new ChatHistoryUnavailableException(conversationId, e);
         }
     }
 

@@ -1,6 +1,7 @@
 package spring.backend.domain.chat.service.impl;
 
 import java.time.Duration;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -39,6 +40,17 @@ final class ClaudeStreams {
                             ? Flux.error(new BusinessException(ErrorCode.LLM_RESPONSE_FAIL))
                             : Flux.empty()));
         });
+    }
+
+    // 서킷 폴백이 호출자에게 돌려줄 도메인 에러 -> 시간 초과는 LLM_TIMEOUT 으로 남겨 호출자가 세션을 TIMEOUT 상태로 보낼 수 있게 한다
+    static BusinessException toDomainFailure(Throwable t) {
+        if (t instanceof BusinessException be) {
+            return be;
+        }
+        if (t instanceof TimeoutException) {
+            return new BusinessException(ErrorCode.LLM_TIMEOUT);
+        }
+        return new BusinessException(ErrorCode.LLM_RESPONSE_FAIL);
     }
 
     private static String textOf(ChatResponse response) {
