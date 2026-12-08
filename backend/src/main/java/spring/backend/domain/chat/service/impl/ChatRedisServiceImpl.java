@@ -461,7 +461,8 @@ public class ChatRedisServiceImpl implements ChatRedisService {
         }
         log.error("[Redis Cluster] 세션 권한 검증 실패(CB 카운트됨) - sessionId: {}, cause: {}",
                 sessionId, t.getMessage());
-        throw new BusinessException(ErrorCode.REDIS_CIRCUIT_OPEN);
+        // OPEN 전 오류는 서버 오류(500 C_002) -> 503 C_011 은 서킷이 열려 차단한 경우만 쓴다, 선점 폴백과 같은 코드
+        throw new BusinessException(ErrorCode.SESSION_INITIALIZE_FAIL);
     }
 
     // private fallback 을 단위 테스트에서 직접 부르기 위한 위임
