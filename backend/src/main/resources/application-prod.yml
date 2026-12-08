@@ -41,6 +41,19 @@ spring:
           max-idle: 10
           min-idle: 5
 
+  # RabbitMQ 리스너 - dev 와 같은 값 (접속 정보는 환경변수로 주입)
+  rabbitmq:
+    listener:
+      simple:
+        prefetch: 1 # 한 번에 하나의 메시지만 처리
+        concurrency: 48 # 저장·요약 리스너가 공유 - 초당 9.1건 발행 × 건당 4.6초 ≈ 42 이상이어야 적체가 쌓이지 않는다
+        max-concurrency: 64 # 부하가 늘면 이 상한까지 소비자를 늘린다
+        acknowledge-mode: auto # 자동 ACK
+        retry:
+          enabled: true
+          initial-interval: 3000 # 3초 후 재시도
+          max-retries: 2 # Boot 4 키 - 첫 시도 1회 + 재시도 2회 = 총 3회
+
 # 프로덕션 로깅
 # pattern/rolling/file 설정은 logback-spring.xml(prod profile)에서 관리
 # (JSON 구조화 로그 + requestId/traceId MDC + 10MB rolling)
