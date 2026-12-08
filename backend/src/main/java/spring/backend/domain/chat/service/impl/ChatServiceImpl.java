@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 import lombok.extern.slf4j.Slf4j;
@@ -382,7 +383,7 @@ public class ChatServiceImpl implements ChatService {
                     }
                     // 화면에는 절반 쓰인 답변이 남는데 히스토리에 없으면 다음 턴에 모델과 사용자가
                     // 서로 다른 대화를 보게 된다 -> 받은 만큼 저장하고 상태를 회수한다
-                    closeSession(sessionId, null, CloseReason.STREAM_ERROR, snapshot(llmResponseBuilder));
+                    closeSession(sessionId, null, failureReason(error), snapshot(llmResponseBuilder));
                 })
                 // 취소로 끝난 턴(버퍼 초과 · disconnect · 클라이언트 취소)은 doOnComplete/doOnError 를 안 탄다
                 // 여기서 받은 만큼 저장하지 않으면 그 턴의 응답이 통째로 사라진다
@@ -598,7 +599,7 @@ public class ChatServiceImpl implements ChatService {
                                 ErrorCode.INTERNAL_SERVER_ERROR.getCode());
                     }
                     // 부분 응답 저장 - 화면에 보인 것과 저장된 것이 어긋나지 않게 하고 상태를 회수한다
-                    closeSession(sessionId, null, CloseReason.STREAM_ERROR, snapshot(ragResponseBuilder));
+                    closeSession(sessionId, null, failureReason(error), snapshot(ragResponseBuilder));
                     // 실패 시 Can 복구 -> 응답을 못 받았는데 비용만 차감되는 불공정 방지
                     canService.recoverUserCan(userId, 1);
                 })
@@ -651,21 +652,33 @@ public class ChatServiceImpl implements ChatService {
     }
 
     // 세션 종료 사유 -> 정리 절차는 같고 연결을 끝내는지(세션 제거) 세션을 살리는지만 갈린다
+    // event = 상태 머신에 보내는 이벤트 (DISCONNECT 는 호출부가 CLOSE 를 이미 보냈다)
     private enum CloseReason {
         // 세션 유지: 상태만 회수하고 같은 연결로 다음 질문을 받는다
-        ASSEMBLY_FAIL(false),
-        EMPTY_COMPLETION(false),
-        STREAM_ERROR(false),
+        ASSEMBLY_FAIL(false, ChatSessionEvent.STREAM_ERROR),
+        EMPTY_COMPLETION(false, ChatSessionEvent.STREAM_ERROR),
+        STREAM_ERROR(false, ChatSessionEvent.STREAM_ERROR),
+        TIMEOUT(false, ChatSessionEvent.STREAM_TIMEOUT),
         // 연결 종료: sink · LLM 구독 · 상태 머신을 모두 걷는다
-        CANCEL(true),
-        OVERFLOW(true),
-        DISCONNECT(true);
+        CANCEL(true, ChatSessionEvent.TERMINATE),
+        OVERFLOW(true, ChatSessionEvent.TERMINATE),
+        DISCONNECT(true, null);
 
         private final boolean endsConnection;
+        private final ChatSessionEvent event;
 
-        CloseReason(boolean endsConnection) {
+        CloseReason(boolean endsConnection, ChatSessionEvent event) {
             this.endsConnection = endsConnection;
+            this.event = event;
         }
+    }
+
+    // 간격 상한 초과는 TIMEOUT, 그 밖의 실패는 STREAM_ERROR -> 둘 다 같은 연결로 다음 질문을 받는다
+    // 서킷 폴백을 거치면 TimeoutException 이 LLM_TIMEOUT 으로 바뀌어 오므로 두 모양을 모두 본다
+    private static CloseReason failureReason(Throwable error) {
+        boolean timedOut = error instanceof TimeoutException
+                || (error instanceof BusinessException be && be.getErrorCode() == ErrorCode.LLM_TIMEOUT);
+        return timedOut ? CloseReason.TIMEOUT : CloseReason.STREAM_ERROR;
     }
 
     // 종료 경로 단일 구현 -> 경로마다 정리 항목을 따로 들고 있으면 한 경로에서만 구독이나 상태 머신이 남는다
@@ -677,9 +690,9 @@ public class ChatServiceImpl implements ChatService {
         savePartial(sessionId, partialText);
 
         if (!reason.endsConnection) {
-            if (!stateMachineService.sendEvent(sessionId, ChatSessionEvent.STREAM_ERROR)) {
-                log.warn("[Chat] STREAM_ERROR 전이 거부 - sessionId: {}, 현재 상태: {}",
-                        sessionId, stateMachineService.getCurrentState(sessionId));
+            if (!stateMachineService.sendEvent(sessionId, reason.event)) {
+                log.warn("[Chat] {} 전이 거부 - sessionId: {}, 현재 상태: {}",
+                        reason.event, sessionId, stateMachineService.getCurrentState(sessionId));
             }
             return true;
         }
@@ -690,8 +703,24 @@ public class ChatServiceImpl implements ChatService {
             return false;
         }
         disposeSubscription(sessionId);
+        // 강제로 끝난 연결은 머신을 걷기 전에 TERMINATED 로 보낸다 -> 정상 종료(CLOSE → IDLE)와 계측에서 갈린다
+        if (reason.event != null) {
+            terminateMachine(sessionId, reason.event);
+        }
         stateMachineService.removeMachine(sessionId);
         return true;
+    }
+
+    // 머신이 이미 없으면 sendEvent 가 던진다 -> 정리 경로가 거기서 멈추면 구독 · 머신이 남으므로 삼키고 계속한다
+    private void terminateMachine(Long sessionId, ChatSessionEvent event) {
+        try {
+            if (!stateMachineService.sendEvent(sessionId, event)) {
+                log.warn("[Chat] {} 전이 거부 - sessionId: {}, 현재 상태: {}",
+                        event, sessionId, stateMachineService.getCurrentState(sessionId));
+            }
+        } catch (BusinessException e) {
+            log.debug("[Chat] {} 생략 - 상태 머신 없음 - sessionId: {}", event, sessionId);
+        }
     }
 
     // 받은 만큼 저장 -> 화면에는 절반 쓰인 답변이 남는데 히스토리에 없으면 모델과 사용자가 서로 다른 대화를 본다
@@ -861,6 +890,7 @@ public class ChatServiceImpl implements ChatService {
 
         deadSessions.forEach(sessionId -> {
             sinks.remove(sessionId);
+            terminateMachine(sessionId, ChatSessionEvent.TERMINATE);
             stateMachineService.removeMachine(sessionId);
         });
 
