@@ -71,6 +71,7 @@ class ChatHistoryFailureCircuitTest {
     private ChatSessionStateMachineService stateMachine;
     private CircuitBreaker breaker;
     private ChatServiceImpl chatService;
+    private ChatClient chatClient;
     private AnnotationConfigApplicationContext context;
 
     @BeforeEach
@@ -89,7 +90,7 @@ class ChatHistoryFailureCircuitTest {
         // 어댑터 → 플레인 LLM 서비스까지 실물, Claude 호출만 대역
         PromptLoader promptLoader = mock(PromptLoader.class);
         when(promptLoader.loadChatRulePrompt()).thenReturn("규칙");
-        ChatClient chatClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        chatClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
         ChatClient.Builder builder = mock(ChatClient.Builder.class);
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt().system(anyString()).messages(any(List.class)).stream().chatResponse())
@@ -157,6 +158,16 @@ class ChatHistoryFailureCircuitTest {
         assertEquals(0, breaker.getMetrics().getNumberOfFailedCalls());
         assertNotEquals(ChatSessionState.PROCESSING, settled);
         assertEquals(ChatSessionState.COMPLETED, settled);
+    }
+
+    @Test
+    @DisplayName("토큰 간격 상한을 넘겨 스트림이 TimeoutException 으로 끝나면 세션은 TIMEOUT 상태가 된다")
+    void 스트림시간초과_세션은TIMEOUT() throws Exception {
+        when(replicaList.range(eq(MESSAGE_KEY), anyLong(), anyLong())).thenReturn(twoMessages());
+        when(chatClient.prompt().system(anyString()).messages(any(List.class)).stream().chatResponse())
+                .thenReturn(Flux.error(new java.util.concurrent.TimeoutException("token gap")));
+
+        assertEquals(ChatSessionState.TIMEOUT, sendQuestionAndAwaitSettled());
     }
 
     // 질문 하나를 보내고 세션이 PROCESSING · STREAMING 을 벗어날 때까지 기다린다 (최대 5초)
